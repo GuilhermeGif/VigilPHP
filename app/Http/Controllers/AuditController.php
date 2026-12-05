@@ -8,8 +8,11 @@ use App\Services\OsvClientService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Illuminate\View\View;
 use Inertia\Inertia;
 use Inertia\Response;
+use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AuditController extends Controller
@@ -55,7 +58,15 @@ class AuditController extends Controller
         $startTime = microtime(true);
 
         $rawContent = file_get_contents($request->file('lockfile')->getRealPath());
-        $parsedPackages = $this->parser->parse($rawContent);
+
+        try {
+            $parsedPackages = $this->parser->parse($rawContent);
+        } catch (InvalidArgumentException) {
+            throw ValidationException::withMessages([
+                'lockfile' => 'Envie um arquivo composer.lock válido (com as chaves "packages" ou "packages-dev").',
+            ]);
+        }
+
         $vulnsByIndex = $this->osvClient->checkPackages($parsedPackages);
 
         $elapsedMs = (int) round((microtime(true) - $startTime) * 1000);
@@ -85,7 +96,7 @@ class AuditController extends Controller
         return redirect()->route('home', ['projeto' => $projeto->id]);
     }
 
-    // RF06: Emissão de relatório sumarizado (JSON estruturado para coleta de dados e evidência)
+    // Emissão de relatório sumarizado
     public function exportReport(Projeto $projeto): StreamedResponse
     {
         $projeto->load('dependencias.vulnerabilidades');
@@ -115,6 +126,7 @@ class AuditController extends Controller
                         'osv_id' => $v->osv_id,
                         'cve' => $v->cve,
                         'severidade' => $v->severidade,
+                        'cvss_score' => $v->cvss_score,
                         'cvss_vector' => $v->cvss_vector,
                         'resumo' => $v->resumo,
                         'referencia_url' => $v->referencia_url,
@@ -127,5 +139,25 @@ class AuditController extends Controller
         return response()->streamDownload(function () use ($report) {
             echo json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         }, $filename, ['Content-Type' => 'application/json']);
+    }
+
+    public function viewReport(Projeto $projeto): View
+    {
+        $projeto->load('dependencias.vulnerabilidades');
+
+        $todasVulns = $projeto->dependencias->flatMap->vulnerabilidades;
+
+        $resumo = [
+            'CRITICAL' => $todasVulns->where('severidade', 'CRITICAL')->count(),
+            'HIGH' => $todasVulns->where('severidade', 'HIGH')->count(),
+            'MEDIUM' => $todasVulns->where('severidade', 'MEDIUM')->count(),
+            'LOW' => $todasVulns->where('severidade', 'LOW')->count(),
+            'seguros' => $projeto->dependencias->filter(fn ($d) => $d->vulnerabilidades->isEmpty())->count(),
+        ];
+
+        return view('relatorio', [
+            'projeto' => $projeto,
+            'resumo' => $resumo,
+        ]);
     }
 }

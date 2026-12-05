@@ -10,7 +10,7 @@ class OsvClientService
     private const BASE_URL = 'https://api.osv.dev/v1';
 
     /**
-     * @param array<int, array{nome: string, versao: string}> $packages
+     * @param  array<int, array{nome: string, versao: string}>  $packages
      * @return array<int, array<int, array<string, mixed>>> Índice do pacote => lista de vulnerabilidades detalhadas
      */
     public function checkPackages(array $packages): array
@@ -19,7 +19,7 @@ class OsvClientService
             return [];
         }
 
-        // 1. Consulta em lote (OSV aceita até 1000 queries por requisição)
+        // Consulta em lote (OSV aceita até 1000 queries por requisição)
         $queries = array_map(fn (array $pkg) => [
             'package' => [
                 'name' => $pkg['nome'],
@@ -28,7 +28,7 @@ class OsvClientService
             'version' => $pkg['versao'],
         ], $packages);
 
-        $batchResponse = Http::timeout(30)->post(self::BASE_URL . '/querybatch', [
+        $batchResponse = Http::timeout(30)->post(self::BASE_URL.'/querybatch', [
             'queries' => $queries,
         ]);
 
@@ -38,12 +38,12 @@ class OsvClientService
 
         $results = $batchResponse->json('results', []);
 
-        // 2. Coleta todos os IDs únicos de vulnerabilidades encontradas
+        // Coleta todos os IDs únicos de vulnerabilidades encontradas
         $uniqueIds = [];
         $packageVulnIds = [];
 
         foreach ($results as $index => $result) {
-            if (!empty($result['vulns'])) {
+            if (! empty($result['vulns'])) {
                 foreach ($result['vulns'] as $vuln) {
                     $id = $vuln['id'];
                     $uniqueIds[$id] = true;
@@ -56,14 +56,14 @@ class OsvClientService
             return [];
         }
 
-        // 3. Busca detalhes completos em paralelo (evita timeout - RNF01)
+        // Busca detalhes completos em paralelo
         $ids = array_keys($uniqueIds);
         $detailsMap = [];
 
         foreach (array_chunk($ids, 20) as $chunk) {
             $responses = Http::pool(function (Pool $pool) use ($chunk) {
                 foreach ($chunk as $id) {
-                    $pool->as($id)->timeout(15)->get(self::BASE_URL . "/vulns/{$id}");
+                    $pool->as($id)->timeout(15)->get(self::BASE_URL."/vulns/{$id}");
                 }
             });
 
@@ -74,7 +74,7 @@ class OsvClientService
             }
         }
 
-        // 4. Reassocia os detalhes aos respectivos pacotes
+        // Reassocia os detalhes aos respectivos pacotes
         $final = [];
         foreach ($packageVulnIds as $index => $vulnIds) {
             foreach ($vulnIds as $id) {
@@ -103,15 +103,18 @@ class OsvClientService
             default => 'UNKNOWN',
         };
 
-        // Caso a API informe apenas o score numérico ou vector CVSS, tenta extrair pontuação
+        $cvssVector = is_string($data['severity'][0]['score'] ?? null)
+            ? $data['severity'][0]['score']
+            : null;
+
         $cvssScore = isset($data['database_specific']['cvss_score'])
             ? (float) $data['database_specific']['cvss_score']
-            : null;
+            : CvssCalculator::calculate($cvssVector);
 
         return [
             'osv_id' => $data['id'],
             'cve' => $cve ?? $data['id'],
-            'resumo' => $data['summary'] ?? ($data['details'] ? mb_substr($data['details'], 0, 220) . '...' : 'Sem descrição disponível.'),
+            'resumo' => $data['summary'] ?? ($data['details'] ? mb_substr($data['details'], 0, 220).'...' : 'Sem descrição disponível.'),
             'severidade' => $severidade,
             'cvss_score' => $cvssScore,
             'cvss_vector' => is_string($cvssVector) ? $cvssVector : null,

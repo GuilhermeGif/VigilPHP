@@ -13,7 +13,7 @@ class ComposerLockParser
     {
         $decoded = json_decode($rawJson, true);
 
-        if (!is_array($decoded) || (!isset($decoded['packages']) && !isset($decoded['packages-dev']))) {
+        if (! is_array($decoded) || (! isset($decoded['packages']) && ! isset($decoded['packages-dev']))) {
             throw new InvalidArgumentException('Arquivo composer.lock inválido ou fora do padrão JSON do Composer.');
         }
 
